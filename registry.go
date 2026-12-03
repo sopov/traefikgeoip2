@@ -25,7 +25,7 @@ var errNotLoaded = errors.New("not loaded yet")
 // a whole when the file changes and is never modified afterwards; requests take
 // a pointer for their duration.
 type dbState struct {
-	lookup LookupGeoIP2 // nil when the database is unavailable
+	lookup lookuper // nil when the database is unavailable
 	cache  *resultCache
 	size   int64
 	mtime  time.Time
@@ -179,26 +179,26 @@ func openState(path string, kind dbKind, fi os.FileInfo, cache cacheSettings) *d
 	return st
 }
 
-func openLookup(path string, kind dbKind) (LookupGeoIP2, error) {
+func openLookup(path string, kind dbKind) (lookuper, error) {
 	switch kind {
 	case kindCity:
 		rdr, err := geoip2.NewCityReaderFromFile(path)
 		if err != nil {
 			return nil, err
 		}
-		return CreateCityDBLookup(rdr), nil
+		return cityLookup{rdr: rdr}, nil
 	case kindCountry:
 		rdr, err := geoip2.NewCountryReaderFromFile(path)
 		if err != nil {
 			return nil, err
 		}
-		return CreateCountryDBLookup(rdr), nil
+		return countryLookup{rdr: rdr}, nil
 	case kindASN:
 		rdr, err := geoip2.NewASNReaderFromFile(path)
 		if err != nil {
 			return nil, err
 		}
-		return CreateASNDBLookup(rdr), nil
+		return asnLookup{rdr: rdr}, nil
 	default:
 		return nil, fmt.Errorf("cannot tell the database kind from the file name %q: it must contain City, Country or ASN", path)
 	}

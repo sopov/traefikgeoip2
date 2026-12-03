@@ -123,7 +123,7 @@ func (mw *TraefikGeoIP2) resolve(state *dbState, addr netip.Addr, ok bool, now t
 			return rec
 		}
 	}
-	rec, err := state.lookup(addr)
+	rec, err := state.lookup.find(addr)
 	if err != nil {
 		mw.log.infof("no data for %s: %v", key, err)
 		rec = unknownResult

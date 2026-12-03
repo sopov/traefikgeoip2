@@ -15,8 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/traefik/yaegi/interp"
@@ -26,6 +28,8 @@ import (
 const importPath = "github.com/sopov/traefikgeoip2"
 
 func main() {
+	// Every allocation is recorded, so that the reload check sees the small test databases.
+	runtime.MemProfileRate = 1
 	root := ".."
 	if len(os.Args) > 1 {
 		root = os.Args[1]
@@ -153,7 +157,88 @@ func run(root string) error {
 		}(g)
 	}
 	wg.Wait()
+
+	if err := checkReloadReleasesDatabase(i, build, pluginDir); err != nil {
+		return fmt.Errorf("database reload: %w", err)
+	}
 	return nil
+}
+
+type buildFunc func(next http.Handler, config map[string]any, name string) (http.Handler, error)
+
+// checkReloadReleasesDatabase reloads a changed database many times and checks that the
+// previous copies are freed: under Yaegi a closure over the reader once kept all of them.
+func checkReloadReleasesDatabase(i *interp.Interpreter, build buildFunc, pluginDir string) error {
+	grace, err := i.Eval(filepath.Base(importPath) + ".reloadGracePeriod")
+	if err != nil {
+		return fmt.Errorf("read the grace period: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "yaegitest-reload-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	dbPath := filepath.Join(dir, "GeoIP2-City-Test.mmdb")
+	if err := copyFile(filepath.Join(pluginDir, "testdata", "GeoIP2-City-Test.mmdb"), dbPath); err != nil {
+		return err
+	}
+	cfg := map[string]any{"dbPath": dbPath, "logLevel": "error"}
+	sink := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	h, err := build(sink, cfg, "reload")
+	if err != nil {
+		return err
+	}
+	before := liveDatabaseBuffers()
+
+	const reloads = 10
+	base := time.Now().Add(-time.Hour)
+	for k := 1; k <= reloads; k++ {
+		mtime := base.Add(time.Duration(k) * time.Second)
+		if err := os.Chtimes(dbPath, mtime, mtime); err != nil {
+			return err
+		}
+		if h, err = build(sink, cfg, "reload"); err != nil {
+			return err
+		}
+	}
+	// A replaced state stays referenced by its purge timer for the grace period.
+	time.Sleep(time.Duration(grace.Int()) + time.Second)
+	after := liveDatabaseBuffers()
+	// Like Traefik, keep the interpreter and the current handler: the databases they hold must stay.
+	runtime.KeepAlive(i)
+	runtime.KeepAlive(h)
+	if before == 0 || after != before {
+		return fmt.Errorf("%d reloads left %d database buffers alive, want %d", reloads, after, before)
+	}
+	return nil
+}
+
+// liveDatabaseBuffers counts live allocations made by os.ReadFile, which is how the
+// reader loads a database file.
+func liveDatabaseBuffers() int64 {
+	runtime.GC()
+	runtime.GC()
+	recs := make([]runtime.MemProfileRecord, 1<<16)
+	n, ok := runtime.MemProfile(recs, true)
+	for !ok {
+		recs = make([]runtime.MemProfileRecord, n+1024)
+		n, ok = runtime.MemProfile(recs, true)
+	}
+	var live int64
+	for _, r := range recs[:n] {
+		frames := runtime.CallersFrames(r.Stack())
+		for {
+			f, more := frames.Next()
+			if f.Function == "os.ReadFile" {
+				live += r.InUseObjects()
+				break
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return live
 }
 
 // stage copies the plugin repository into a temporary GOPATH at its import path,

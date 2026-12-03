@@ -101,58 +101,61 @@ func (r *GeoIPResult) fill() *GeoIPResult {
 	return r
 }
 
-// LookupGeoIP2 resolves one address against one database.
-type LookupGeoIP2 func(addr netip.Addr) (*GeoIPResult, error)
+// lookuper resolves an address against one database. Not a closure: under Yaegi a closure
+// keeps its caller frames alive, and through them every previously loaded database.
+type lookuper interface {
+	find(addr netip.Addr) (*GeoIPResult, error)
+}
 
 func toNetIP(addr netip.Addr) net.IP { return net.IP(addr.AsSlice()) }
 
-// CreateCityDBLookup builds the lookup for a City (or Enterprise) database.
-func CreateCityDBLookup(rdr *geoip2.CityReader) LookupGeoIP2 {
-	return func(addr netip.Addr) (*GeoIPResult, error) {
-		rec, err := rdr.Lookup(toNetIP(addr))
-		if err != nil {
-			return nil, fmt.Errorf("city lookup: %w", err)
-		}
-		r := &GeoIPResult{
-			country:  rec.Country.ISOCode,
-			city:     rec.City.Names["en"],
-			timezone: rec.Location.TimeZone,
-			anycast:  rec.Traits.IsAnycast,
-		}
-		if len(rec.Subdivisions) > 0 {
-			r.region = rec.Subdivisions[0].ISOCode
-		}
-		if rec.Location.Latitude != 0 || rec.Location.Longitude != 0 {
-			r.latitude = strconv.FormatFloat(rec.Location.Latitude, 'f', -1, 64)
-			r.longitude = strconv.FormatFloat(rec.Location.Longitude, 'f', -1, 64)
-		}
-		return r.fill(), nil
+// cityLookup reads a City (or Enterprise) database.
+type cityLookup struct{ rdr *geoip2.CityReader }
+
+func (l cityLookup) find(addr netip.Addr) (*GeoIPResult, error) {
+	rec, err := l.rdr.Lookup(toNetIP(addr))
+	if err != nil {
+		return nil, fmt.Errorf("city lookup: %w", err)
 	}
+	r := &GeoIPResult{
+		country:  rec.Country.ISOCode,
+		city:     rec.City.Names["en"],
+		timezone: rec.Location.TimeZone,
+		anycast:  rec.Traits.IsAnycast,
+	}
+	if len(rec.Subdivisions) > 0 {
+		r.region = rec.Subdivisions[0].ISOCode
+	}
+	if rec.Location.Latitude != 0 || rec.Location.Longitude != 0 {
+		r.latitude = strconv.FormatFloat(rec.Location.Latitude, 'f', -1, 64)
+		r.longitude = strconv.FormatFloat(rec.Location.Longitude, 'f', -1, 64)
+	}
+	return r.fill(), nil
 }
 
-// CreateCountryDBLookup builds the lookup for a Country database.
-func CreateCountryDBLookup(rdr *geoip2.CountryReader) LookupGeoIP2 {
-	return func(addr netip.Addr) (*GeoIPResult, error) {
-		rec, err := rdr.Lookup(toNetIP(addr))
-		if err != nil {
-			return nil, fmt.Errorf("country lookup: %w", err)
-		}
-		r := &GeoIPResult{country: rec.Country.ISOCode, anycast: rec.Traits.IsAnycast}
-		return r.fill(), nil
+// countryLookup reads a Country database.
+type countryLookup struct{ rdr *geoip2.CountryReader }
+
+func (l countryLookup) find(addr netip.Addr) (*GeoIPResult, error) {
+	rec, err := l.rdr.Lookup(toNetIP(addr))
+	if err != nil {
+		return nil, fmt.Errorf("country lookup: %w", err)
 	}
+	r := &GeoIPResult{country: rec.Country.ISOCode, anycast: rec.Traits.IsAnycast}
+	return r.fill(), nil
 }
 
-// CreateASNDBLookup builds the lookup for an ASN database; only the two ASN fields are set.
-func CreateASNDBLookup(rdr *geoip2.ASNReader) LookupGeoIP2 {
-	return func(addr netip.Addr) (*GeoIPResult, error) {
-		rec, err := rdr.Lookup(toNetIP(addr))
-		if err != nil {
-			return nil, fmt.Errorf("asn lookup: %w", err)
-		}
-		r := &GeoIPResult{asOrg: rec.AutonomousSystemOrganization}
-		if rec.AutonomousSystemNumber != 0 {
-			r.asn = strconv.FormatUint(uint64(rec.AutonomousSystemNumber), 10)
-		}
-		return r.fill(), nil
+// asnLookup reads an ASN database; only the two ASN fields are set.
+type asnLookup struct{ rdr *geoip2.ASNReader }
+
+func (l asnLookup) find(addr netip.Addr) (*GeoIPResult, error) {
+	rec, err := l.rdr.Lookup(toNetIP(addr))
+	if err != nil {
+		return nil, fmt.Errorf("asn lookup: %w", err)
 	}
+	r := &GeoIPResult{asOrg: rec.AutonomousSystemOrganization}
+	if rec.AutonomousSystemNumber != 0 {
+		r.asn = strconv.FormatUint(uint64(rec.AutonomousSystemNumber), 10)
+	}
+	return r.fill(), nil
 }
